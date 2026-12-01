@@ -43,15 +43,17 @@ public:
     bool busy() const;
     QString lastError() const;
 
-    Q_INVOKABLE void requestEdit(const QString &instruction,
+    Q_INVOKABLE bool requestEdit(const QString &instruction,
                                  const QString &selectedText,
                                  const QString &beforeCursor,
                                  const QString &afterCursor,
                                  const QString &apiKey = QString());
+    Q_INVOKABLE void cancelRequest();
 
 Q_SIGNALS:
     void completed(const QString &text);
     void failed(const QString &message);
+    void cancelled();
     void apiBaseUrlChanged();
     void apiKeyChanged();
     void modelChanged();
@@ -70,6 +72,7 @@ private:
 
     QNetworkAccessManager *m_network = nullptr;
     QNetworkReply *m_reply = nullptr;
+    quint64 m_requestSerial = 0;
 
     QString m_apiBaseUrl = QStringLiteral("https://api.openai.com/v1");
     QString m_apiKey;

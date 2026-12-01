@@ -523,11 +523,14 @@
         return false;
       }
       if (!mermaidInitPromise) {
-        mermaidInitPromise = mermaid.initialize({
-          startOnLoad: false,
-          theme: 'neutral',
-          securityLevel: 'loose'
-        });
+        mermaidInitPromise = Promise.resolve(
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: 'neutral',
+            securityLevel: 'loose',
+            layout: 'elk'
+          })
+        );
       }
       await mermaidInitPromise;
       return true;
@@ -1071,10 +1074,10 @@
       return target;
     }
 
-    function isBlockPartiallyVisible(block) {
-      const rect = block.getBoundingClientRect();
-      return rect.bottom > 0 && rect.top < window.innerHeight;
-    }
+    // Keep the focused preview block near mid-viewport (slightly above true center).
+    const PREVIEW_FOCUS_RATIO = 0.45;
+    const PREVIEW_COMFORT_TOP = 0.22;
+    const PREVIEW_COMFORT_BOTTOM = 0.78;
 
     function highlightActiveBlock(line) {
       document.querySelectorAll('.md-block[data-active="true"]').forEach((node) => {
@@ -1086,20 +1089,34 @@
       }
     }
 
+    function focusYForBlock(block) {
+      const viewH = window.innerHeight;
+      // Prefer the upper portion of tall blocks so long sections remain readable.
+      return block.offsetTop + Math.min(block.offsetHeight * 0.5, viewH * 0.25);
+    }
+
+    function scrollBlockTowardCenter(block) {
+      const viewH = window.innerHeight;
+      const focusY = focusYForBlock(block);
+      const rectTop = block.getBoundingClientRect().top;
+      const focusInView = rectTop + Math.min(block.offsetHeight * 0.5, viewH * 0.25);
+      if (focusInView >= viewH * PREVIEW_COMFORT_TOP
+          && focusInView <= viewH * PREVIEW_COMFORT_BOTTOM) {
+        return;
+      }
+      const goal = focusY - viewH * PREVIEW_FOCUS_RATIO;
+      window.scrollTo({ top: Math.max(0, goal), behavior: 'auto' });
+    }
+
     function scrollPreviewForEditor(anchorLine, cursorLine) {
       window._syncFromEditor = true;
-      const anchorBlock = blockForLine(anchorLine);
-      if (anchorBlock) {
-        const goal = anchorBlock.offsetTop - window.innerHeight * 0.22;
-        window.scrollTo({ top: Math.max(0, goal), behavior: 'auto' });
+      const focusLine = cursorLine > 0 ? cursorLine : anchorLine;
+      const focusBlock = blockForLine(focusLine);
+      if (focusBlock) {
+        scrollBlockTowardCenter(focusBlock);
       }
 
-      const cursorBlock = cursorLine > 0 ? blockForLine(cursorLine) : null;
-      if (cursorBlock && !isBlockPartiallyVisible(cursorBlock)) {
-        cursorBlock.scrollIntoView({ block: 'nearest', behavior: 'auto' });
-      }
-
-      highlightActiveBlock(cursorLine > 0 ? cursorLine : anchorLine);
+      highlightActiveBlock(focusLine);
       clearTimeout(window._syncFromEditorTimer);
       window._syncFromEditorTimer = setTimeout(() => {
         window._syncFromEditor = false;
@@ -1112,7 +1129,7 @@
 
     function getPreviewScrollAnchor() {
       const viewTop = window.scrollY;
-      const probe = viewTop + window.innerHeight * 0.22;
+      const probe = viewTop + window.innerHeight * PREVIEW_FOCUS_RATIO;
       const blocks = document.querySelectorAll('.md-block[data-line]');
       let line = 1;
       for (const block of blocks) {

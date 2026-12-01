@@ -73,6 +73,8 @@ ecm_target_qml_sources(simplemd
         SplitEditor.qml
         DocumentOutlinePanel.qml
         MarkdownEditor.qml
+        SearchBar.qml
+        AdaptiveDialogBody.qml
         StyledScrollBar.qml
         documentoutline.js
         editorhelpers.js

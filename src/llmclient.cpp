@@ -110,7 +110,7 @@ QString LlmClient::lastError() const
     return m_lastError;
 }
 
-void LlmClient::requestEdit(const QString &instruction,
+bool LlmClient::requestEdit(const QString &instruction,
                             const QString &selectedText,
                             const QString &beforeCursor,
                             const QString &afterCursor,
@@ -119,24 +119,24 @@ void LlmClient::requestEdit(const QString &instruction,
     if (m_busy) {
         setLastError(QStringLiteral("A request is already running."));
         Q_EMIT failed(m_lastError);
-        return;
+        return false;
     }
 
     const QString authKey = apiKey.trimmed().isEmpty() ? m_apiKey.trimmed() : apiKey.trimmed();
     if (authKey.isEmpty()) {
         setLastError(QStringLiteral("Missing API key. Set it in Preferences > AI."));
         Q_EMIT failed(m_lastError);
-        return;
+        return false;
     }
     if (m_model.trimmed().isEmpty()) {
         setLastError(QStringLiteral("Missing model name. Set it in Preferences > AI."));
         Q_EMIT failed(m_lastError);
-        return;
+        return false;
     }
     if (instruction.trimmed().isEmpty()) {
         setLastError(QStringLiteral("Please enter what you want the model to do."));
         Q_EMIT failed(m_lastError);
-        return;
+        return false;
     }
 
     QJsonObject payload;
@@ -177,22 +177,36 @@ void LlmClient::requestEdit(const QString &instruction,
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("Authorization", QByteArray("Bearer ") + authKey.toUtf8());
 
-    m_reply = m_network->post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    const quint64 serial = ++m_requestSerial;
+    QNetworkReply *reply = m_network->post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    m_reply = reply;
     setBusy(true);
     setLastError(QString());
 
-    connect(m_reply, &QNetworkReply::finished, this, [this]() {
-        if (!m_reply) {
-            setBusy(false);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, serial]() {
+        const QByteArray responseBytes = reply->readAll();
+        const QNetworkReply::NetworkError netError = reply->error();
+        const QString netErrorText = reply->errorString();
+
+        if (m_reply == reply) {
+            m_reply = nullptr;
+        }
+        reply->deleteLater();
+
+        // Cancelled or superseded by a newer request/cancel.
+        if (serial != m_requestSerial) {
+            if (!m_reply) {
+                setBusy(false);
+            }
             return;
         }
 
-        const QByteArray responseBytes = m_reply->readAll();
-        const QNetworkReply::NetworkError netError = m_reply->error();
-        const QString netErrorText = m_reply->errorString();
-        m_reply->deleteLater();
-        m_reply = nullptr;
         setBusy(false);
+
+        if (netError == QNetworkReply::OperationCanceledError) {
+            Q_EMIT cancelled();
+            return;
+        }
 
         if (netError != QNetworkReply::NoError) {
             QString message = QStringLiteral("Request failed: %1").arg(netErrorText);
@@ -214,6 +228,24 @@ void LlmClient::requestEdit(const QString &instruction,
 
         Q_EMIT completed(stripCodeFences(content));
     });
+
+    return true;
+}
+
+void LlmClient::cancelRequest()
+{
+    if (!m_busy && !m_reply) {
+        return;
+    }
+
+    ++m_requestSerial;
+    if (m_reply) {
+        m_reply->abort();
+        return;
+    }
+
+    setBusy(false);
+    Q_EMIT cancelled();
 }
 
 QString LlmClient::endpointUrl() const

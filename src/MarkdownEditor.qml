@@ -176,33 +176,6 @@ Item {
         return { y: y, height: rect.height, bottom: y + rect.height }
     }
 
-    function cursorLineBounds() {
-        const pos = textArea.cursorPosition
-        const lineStart = lineStartForPosition(pos)
-        const cursorRect = textArea.cursorRectangle
-        const startRect = textArea.positionToRectangle(lineStart)
-        const atCursor = textArea.positionToRectangle(pos)
-
-        let top = Math.min(startRect.y, cursorRect.y, atCursor.y)
-        let bottom = Math.max(
-            startRect.y + startRect.height,
-            cursorRect.y + cursorRect.height,
-            atCursor.y + atCursor.height)
-
-        const lineEnd = lineEndForPosition(lineStart)
-        if (lineEnd > lineStart) {
-            const endRect = textArea.positionToRectangle(lineEnd - 1)
-            top = Math.min(top, endRect.y)
-            bottom = Math.max(bottom, endRect.y + endRect.height)
-        }
-
-        return {
-            top: textLeadInset + top,
-            bottom: textLeadInset + bottom,
-            height: bottom - top
-        }
-    }
-
     function rowSpansBoundary(boundaryY, row) {
         return row.y < boundaryY - 0.5 && row.bottom > boundaryY + 0.5
     }
@@ -287,32 +260,27 @@ Item {
             return
         }
 
-        const line = cursorLineBounds()
-        if (line.height <= 0) {
+        // Keep the visual caret row in view, not the full wrapped source line.
+        const cursorRect = textArea.cursorRectangle
+        if (cursorRect.height <= 0) {
             return
         }
 
+        const caretTop = textLeadInset + cursorRect.y
+        const caretBottom = caretTop + cursorRect.height
         const topMargin = Math.max(lineSnapInset, fontMetrics.ascent * 0.5 + 2)
         const bottomMargin = Math.max(lineSnapInset, fontMetrics.height * 0.3)
         const maxY = contentYMax()
         let targetY = flickable.contentY
+        const viewTop = targetY + topMargin
+        const viewBottom = targetY + flickable.height - bottomMargin
 
-        for (let pass = 0; pass < 2; ++pass) {
-            const viewTop = targetY + topMargin
-            const viewBottom = targetY + flickable.height - bottomMargin
-            let changed = false
-
-            if (line.bottom > viewBottom + 0.5) {
-                targetY = line.bottom - flickable.height + bottomMargin
-                changed = true
-            }
-            if (line.top < viewTop - 0.5) {
-                targetY = line.top - topMargin
-                changed = true
-            }
-            if (!changed) {
-                break
-            }
+        if (caretBottom > viewBottom + 0.5) {
+            targetY = caretBottom - flickable.height + bottomMargin
+        } else if (caretTop < viewTop - 0.5) {
+            targetY = caretTop - topMargin
+        } else {
+            return
         }
 
         targetY = Math.max(0, Math.min(targetY, maxY))

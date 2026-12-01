@@ -11,7 +11,7 @@ This repository bundles third-party assets used by the preview renderer under:
 | [marked](https://github.com/markedjs/marked) | MIT | Bundled as `marked.min.js` |
 | [KaTeX](https://katex.org/) | MIT | Bundled as `katex.min.js` and fonts/CSS assets |
 | [mhchem for KaTeX](https://github.com/KaTeX/KaTeX/tree/main/contrib/mhchem) | Apache-2.0 | Bundled as `contrib/mhchem.min.js` |
-| [Mermaid](https://mermaid.js.org/) | MIT | Bundled as `mermaid.min.js` |
+| [Mermaid](https://mermaid.js.org/) (v12.4.0) | MIT | Bundled as `mermaid.min.js` (includes ELK layout engine) |
 
 ## Mermaid bundled/transitive libraries
 
@@ -21,6 +21,7 @@ The bundled Mermaid build also includes code from additional libraries. License 
 | --- | --- |
 | [D3 and related D3 modules](https://github.com/d3) | ISC |
 | [dagre-d3](https://github.com/dagrejs/dagre-d3) and [dagre](https://github.com/dagrejs/dagre) | MIT |
+| [ELK / elkjs](https://www.eclipse.org/elk/) | EPL-2.0 |
 | [DOMPurify](https://github.com/cure53/DOMPurify) | Apache-2.0 OR MPL-2.0 |
 | [js-yaml](https://github.com/nodeca/js-yaml) | MIT |
 | [lodash](https://github.com/lodash/lodash) | MIT |

@@ -41,6 +41,8 @@ Item {
     property bool previewHiddenForOutput: false
     property bool previewShowingLink: false
     property bool outlineVisible: false
+    property int documentRevision: 0
+    property var aiEditContext: null
 
     readonly property string previewDocumentUrl: "qrc:/preview/preview.html"
 
@@ -91,7 +93,7 @@ Item {
             return sourceLineAtPosition(lo)
         }
 
-        function scrollEditorToLine(line, ratio) {
+        function scrollEditorToLine(line, _ratio) {
             const flickable = editorFlickable
             if (!flickable) {
                 return
@@ -100,7 +102,8 @@ Item {
             const pos = charOffsetForLine(line)
             const lineY = editor.contentYForPosition(pos)
             const maxY = Math.max(0, flickable.contentHeight - flickable.height)
-            let targetY = lineY - editor.lineSnapInset + ratio * flickable.height * 0.22
+            // Match preview focus: keep the synced line near mid-viewport.
+            let targetY = lineY - flickable.height * 0.45
             targetY = Math.max(0, Math.min(targetY, maxY))
             flickable.contentY = targetY
             editorSyncRelease.restart()
@@ -468,6 +471,60 @@ Item {
         )
     }
 
+    property int searchMatchIndex: 0
+    property int searchMatchCount: 0
+    property bool searchWrapped: false
+
+    function countSearchMatches(term) {
+        if (!term || term.length === 0) {
+            return 0
+        }
+        const haystack = editor.text
+        let count = 0
+        let idx = 0
+        while ((idx = haystack.indexOf(term, idx)) >= 0) {
+            count += 1
+            idx += term.length
+        }
+        return count
+    }
+
+    function searchMatchOrdinal(term, matchStart) {
+        if (!term || term.length === 0 || matchStart < 0) {
+            return 0
+        }
+        const haystack = editor.text
+        let count = 0
+        let idx = 0
+        while ((idx = haystack.indexOf(term, idx)) >= 0) {
+            count += 1
+            if (idx === matchStart) {
+                return count
+            }
+            idx += term.length
+        }
+        return 0
+    }
+
+    function refreshSearchCounts(term) {
+        searchWrapped = false
+        if (!term || term.length === 0) {
+            searchMatchIndex = 0
+            searchMatchCount = 0
+            return
+        }
+        searchMatchCount = countSearchMatches(term)
+        const selStart = Math.min(editor.selectionStart, editor.selectionEnd)
+        const selEnd = Math.max(editor.selectionStart, editor.selectionEnd)
+        if (searchMatchCount > 0
+                && selEnd - selStart === term.length
+                && editor.text.slice(selStart, selEnd) === term) {
+            searchMatchIndex = searchMatchOrdinal(term, selStart)
+        } else {
+            searchMatchIndex = 0
+        }
+    }
+
     function findSearchAnchor(term, backward) {
         const haystack = editor.text
         const selStart = Math.min(editor.selectionStart, editor.selectionEnd)
@@ -481,10 +538,10 @@ Item {
                 matchStart = selStart
             } else if (selStart === selEnd && selStart >= term.length
                        && haystack.slice(selStart - term.length, selStart) === term) {
-                // Collapsed cursor sitting just after a match (common when the find dialog has focus).
+                // Collapsed cursor sitting just after a match.
                 matchStart = selStart - term.length
             }
-            return matchStart > 0 ? matchStart - 1 : haystack.length - 1
+            return matchStart > 0 ? matchStart - 1 : -1
         }
 
         let matchEnd = selEnd
@@ -498,25 +555,47 @@ Item {
     }
 
     function findNext(term, backward) {
+        searchWrapped = false
         if (!term || term.length === 0) {
+            searchMatchIndex = 0
+            searchMatchCount = 0
             return false
         }
+
         const haystack = editor.text
+        searchMatchCount = countSearchMatches(term)
+        if (searchMatchCount === 0) {
+            searchMatchIndex = 0
+            return false
+        }
+
         const from = findSearchAnchor(term, backward)
-        let idx = backward
-            ? haystack.lastIndexOf(term, from)
-            : haystack.indexOf(term, from)
+        let idx = -1
+        if (backward) {
+            if (from >= 0) {
+                idx = haystack.lastIndexOf(term, from)
+            }
+        } else {
+            idx = haystack.indexOf(term, from)
+        }
+
         if (idx < 0) {
             idx = backward
                 ? haystack.lastIndexOf(term)
                 : haystack.indexOf(term, 0)
+            if (idx >= 0) {
+                searchWrapped = true
+            }
         }
+
         if (idx < 0) {
+            searchMatchIndex = 0
             return false
         }
+
         editor.select(idx, idx + term.length)
+        searchMatchIndex = searchMatchOrdinal(term, idx)
         Qt.callLater(() => editor.ensureRangeVisible(idx, idx + term.length))
-        editor.forceActiveFocus()
         return true
     }
 
@@ -524,20 +603,32 @@ Item {
         if (!term || term.length === 0) {
             return false
         }
-        if (!findNext(term, backward)) {
-            return false
+
+        const selStart = Math.min(editor.selectionStart, editor.selectionEnd)
+        const selEnd = Math.max(editor.selectionStart, editor.selectionEnd)
+        const selectionIsTerm = selEnd - selStart === term.length
+                && editor.text.slice(selStart, selEnd) === term
+
+        if (!selectionIsTerm) {
+            if (!findNext(term, backward)) {
+                return false
+            }
         }
-        const from = editor.textEdit.selectionStart
-        const to = editor.textEdit.selectionEnd
-        editor.textEdit.remove(from, to)
-        editor.textEdit.insert(from, replacement)
-        editor.textEdit.select(from, from + replacement.length)
-        editor.textEdit.forceActiveFocus()
+
+        const from = Math.min(editor.selectionStart, editor.selectionEnd)
+        const to = Math.max(editor.selectionStart, editor.selectionEnd)
+        editor.remove(from, to)
+        editor.insert(from, replacement)
+        editor.select(from, from + replacement.length)
+        refreshSearchCounts(term)
+        Qt.callLater(() => editor.ensureRangeVisible(from, from + replacement.length))
         return true
     }
 
     function replaceAll(term, replacement) {
         if (!term || term.length === 0) {
+            searchMatchIndex = 0
+            searchMatchCount = 0
             return 0
         }
         let text = root.document.text
@@ -550,9 +641,29 @@ Item {
         }
         if (count > 0) {
             root.document.text = text
-            editor.textEdit.forceActiveFocus()
         }
+        searchMatchIndex = 0
+        searchMatchCount = 0
+        searchWrapped = false
         return count
+    }
+
+    function openSearch(replaceMode) {
+        if (searchBar.opened) {
+            if (replaceMode) {
+                searchBar.showReplace()
+            } else if (editor.selectedText.length > 0) {
+                searchBar.open(false)
+            } else {
+                searchBar.focusFind()
+            }
+            return
+        }
+        searchBar.open(!!replaceMode)
+    }
+
+    function closeSearch() {
+        searchBar.close()
     }
 
     function openDroppedDocument(path) {
@@ -617,24 +728,78 @@ Item {
         return editor.text.slice(start, end)
     }
 
-    function applyAiResult(text) {
+    function beginAiEdit() {
+        const from = Math.min(editor.selectionStart, editor.selectionEnd)
+        const to = Math.max(editor.selectionStart, editor.selectionEnd)
+        const hadSelection = to > from
+        const originalText = hadSelection ? editor.text.slice(from, to) : ""
+        aiEditContext = {
+            from: from,
+            to: to,
+            hadSelection: hadSelection,
+            originalText: originalText,
+            revision: documentRevision,
+            before: beforeCursorContext(1200),
+            after: afterCursorContext(1200)
+        }
+        return {
+            selected: originalText,
+            before: aiEditContext.before,
+            after: aiEditContext.after
+        }
+    }
+
+    function clearAiEditContext() {
+        aiEditContext = null
+    }
+
+    function aiEditContextCompatible() {
+        const ctx = aiEditContext
+        if (!ctx) {
+            return false
+        }
+
+        const len = editor.text.length
+        if (ctx.from < 0 || ctx.from > len || ctx.to < ctx.from || ctx.to > len) {
+            return false
+        }
+
+        if (ctx.hadSelection) {
+            return editor.text.slice(ctx.from, ctx.to) === ctx.originalText
+        }
+
+        // Insert-at-cursor: offsets are only trustworthy if the document
+        // has not changed since the request was started.
+        return ctx.revision === documentRevision
+    }
+
+    function applyAiResult(text, force) {
         if (!text || text.length === 0) {
-            return
+            return false
         }
 
-        if (editor.selectedText.length > 0) {
-            const from = Math.min(editor.selectionStart, editor.selectionEnd)
-            const to = Math.max(editor.selectionStart, editor.selectionEnd)
+        const ctx = aiEditContext
+        if (!ctx) {
+            return false
+        }
+
+        if (!force && !aiEditContextCompatible()) {
+            return false
+        }
+
+        const len = editor.text.length
+        let from = Math.max(0, Math.min(ctx.from, len))
+        let to = Math.max(from, Math.min(ctx.to, len))
+
+        // Apply only at the snapshotted range — never the live selection/cursor.
+        if (to > from) {
             editor.remove(from, to)
-            editor.insert(from, text)
-            editor.cursorPosition = from + text.length
-        } else {
-            const pos = editor.cursorPosition
-            editor.insert(pos, text)
-            editor.cursorPosition = pos + text.length
         }
-
+        editor.insert(from, text)
+        editor.cursorPosition = from + text.length
         editor.forceActiveFocus()
+        clearAiEditContext()
+        return true
     }
 
     function insertAt(pos, text, selectStart, selectLength) {
@@ -997,8 +1162,12 @@ Item {
                     rightPadding: root.editorPadH + sidePadding
 
                 onTextChanged: {
+                    root.documentRevision += 1
                     if (root.document.text !== text) {
                         root.document.text = text
+                    }
+                    if (searchBar.opened) {
+                        root.refreshSearchCounts(searchBar.findText)
                     }
                 }
 
@@ -1045,6 +1214,23 @@ Item {
                     editorScrollSyncDebounce.restart()
                 }
             }
+        }
+
+        SearchBar {
+            id: searchBar
+
+            editorPane: root
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: Kirigami.Units.smallSpacing
+            anchors.rightMargin: Kirigami.Units.largeSpacing
+            z: 100
+        }
+
+        Shortcut {
+            sequence: "Escape"
+            enabled: searchBar.opened
+            onActivated: root.closeSearch()
         }
 
         }
