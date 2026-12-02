@@ -21,6 +21,7 @@ On Manjaro / Arch, use the install script below. On other Linux systems with Fla
 - **Split-pane editing.** Markdown on the left, live preview on the right.
 - **Single pane mode.** Markdown comfortably centered when expression matters.
 - **Rich preview.** Math (KaTeX), chemistry (mhchem), Mermaid diagrams, …
+- **Visual equation editor.** MathLive WYSIWYG dialog with symbol keyboard.
 - **Document outline.** Jump between headings in long documents.
 - **Insert menus.** Snippets for common markdown, math, basic chemistry, citations, …
 - **Images.** Insert or paste; on save, optionally copy into an `images/` folder beside the document.
