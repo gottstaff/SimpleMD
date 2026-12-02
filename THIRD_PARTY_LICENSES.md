@@ -1,8 +1,9 @@
 # Third-party licenses
 
-This repository bundles third-party assets used by the preview renderer under:
+This repository bundles third-party assets used by the preview renderer and equation editor under:
 
 - `resources/preview/vendor/`
+- `resources/equation/vendor/`
 
 ## Bundled dependencies
 
@@ -12,6 +13,7 @@ This repository bundles third-party assets used by the preview renderer under:
 | [KaTeX](https://katex.org/) | MIT | Bundled as `katex.min.js` and fonts/CSS assets |
 | [mhchem for KaTeX](https://github.com/KaTeX/KaTeX/tree/main/contrib/mhchem) | Apache-2.0 | Bundled as `contrib/mhchem.min.js` |
 | [Mermaid](https://mermaid.js.org/) (v12.4.0) | MIT | Bundled as `mermaid.min.js` (includes ELK layout engine) |
+| [MathLive](https://cortexjs.io/mathlive/) (v0.111.4) | MIT | Bundled under `resources/equation/vendor/` for the visual equation editor (`mathlive.min.js`, CSS, and KaTeX-compatible fonts) |
 
 ## Mermaid bundled/transitive libraries
 

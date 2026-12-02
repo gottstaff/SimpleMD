@@ -18,6 +18,11 @@ Item {
 
     property alias editor: editor
 
+    // Host opens the equation dialog; payload is equationEditorContext(...).
+    signal openEquationEditor(var context)
+
+    property var activeMathRange: null
+
     readonly property int pad: Kirigami.Units.gridUnit
     readonly property real editorPadH: pad * 1.55
     readonly property real editorPadV: pad * 2.0
@@ -947,6 +952,213 @@ Item {
         insertInline("$\\pu{", "}$", sample)
     }
 
+    function findDisplayMathAt(text, pos) {
+        let i = 0
+        while (i < text.length) {
+            const start = text.indexOf("$$", i)
+            if (start < 0) {
+                break
+            }
+            const end = text.indexOf("$$", start + 2)
+            if (end < 0) {
+                break
+            }
+            const from = start
+            const to = end + 2
+            if (pos >= from && pos <= to) {
+                let latex = text.slice(start + 2, end)
+                if (latex.startsWith("\n")) {
+                    latex = latex.slice(1)
+                }
+                if (latex.endsWith("\n")) {
+                    latex = latex.slice(0, -1)
+                }
+                return { from: from, to: to, latex: latex, display: true }
+            }
+            i = end + 2
+        }
+        return null
+    }
+
+    function findInlineMathAt(text, pos) {
+        let i = 0
+        while (i < text.length) {
+            if (text.charAt(i) === "\\" && i + 1 < text.length) {
+                i += 2
+                continue
+            }
+            if (text.charAt(i) !== "$") {
+                i += 1
+                continue
+            }
+            if (text.charAt(i + 1) === "$") {
+                i += 2
+                continue
+            }
+
+            const start = i
+            let j = i + 1
+            let found = false
+            while (j < text.length) {
+                const ch = text.charAt(j)
+                if (ch === "\\" && j + 1 < text.length) {
+                    j += 2
+                    continue
+                }
+                if (ch === "\n") {
+                    break
+                }
+                if (ch === "$") {
+                    if (text.charAt(j + 1) === "$") {
+                        j += 2
+                        continue
+                    }
+                    const from = start
+                    const to = j + 1
+                    if (pos >= from && pos <= to) {
+                        return {
+                            from: from,
+                            to: to,
+                            latex: text.slice(start + 1, j),
+                            display: false
+                        }
+                    }
+                    i = to
+                    found = true
+                    break
+                }
+                j += 1
+            }
+            if (!found) {
+                i += 1
+            }
+        }
+        return null
+    }
+
+    function parseSelectedMath(selected, from, to) {
+        const trimmed = selected.trim()
+        if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length >= 4) {
+            let latex = trimmed.slice(2, -2)
+            if (latex.startsWith("\n")) {
+                latex = latex.slice(1)
+            }
+            if (latex.endsWith("\n")) {
+                latex = latex.slice(0, -1)
+            }
+            return { from: from, to: to, latex: latex, display: true }
+        }
+        if (trimmed.startsWith("$") && trimmed.endsWith("$")
+                && !trimmed.startsWith("$$") && trimmed.length >= 2) {
+            return {
+                from: from,
+                to: to,
+                latex: trimmed.slice(1, -1),
+                display: false
+            }
+        }
+        return null
+    }
+
+    function findMathAtCursor() {
+        const text = editor.text
+        const selFrom = Math.min(editor.selectionStart, editor.selectionEnd)
+        const selTo = Math.max(editor.selectionStart, editor.selectionEnd)
+        if (selTo > selFrom) {
+            const selected = text.slice(selFrom, selTo)
+            const parsed = parseSelectedMath(selected, selFrom, selTo)
+            if (parsed) {
+                return parsed
+            }
+        }
+
+        const pos = editor.cursorPosition
+        const display = findDisplayMathAt(text, pos)
+        if (display) {
+            return display
+        }
+        return findInlineMathAt(text, pos)
+    }
+
+    function equationEditorContext(editExisting) {
+        if (editExisting) {
+            const found = findMathAtCursor()
+            if (found) {
+                return {
+                    editMode: true,
+                    display: found.display,
+                    latex: found.latex,
+                    range: { from: found.from, to: found.to }
+                }
+            }
+            return null
+        }
+
+        const selFrom = Math.min(editor.selectionStart, editor.selectionEnd)
+        const selTo = Math.max(editor.selectionStart, editor.selectionEnd)
+        if (selTo > selFrom) {
+            const selected = editor.text.slice(selFrom, selTo)
+            const parsed = parseSelectedMath(selected, selFrom, selTo)
+            if (parsed) {
+                return {
+                    editMode: true,
+                    display: parsed.display,
+                    latex: parsed.latex,
+                    range: { from: parsed.from, to: parsed.to }
+                }
+            }
+            return {
+                editMode: false,
+                display: false,
+                latex: selected,
+                range: null
+            }
+        }
+
+        return {
+            editMode: false,
+            display: false,
+            latex: "",
+            range: null
+        }
+    }
+
+    function applyEquation(latex, display, range) {
+        const body = (latex || "").trim()
+        let wrapped
+        if (display) {
+            wrapped = "$$\n" + body + "\n$$"
+        } else {
+            wrapped = "$" + body + "$"
+        }
+
+        if (range && range.from !== undefined && range.to !== undefined
+                && range.to >= range.from) {
+            editor.remove(range.from, range.to)
+            insertAt(range.from, wrapped, 0, 0)
+            refreshActiveMathRange()
+            return
+        }
+
+        if (display) {
+            insertBlock(wrapped + "\n\n", 3, body.length)
+        } else {
+            insertAt(editor.cursorPosition, wrapped, 1, body.length)
+        }
+        refreshActiveMathRange()
+    }
+
+    function refreshActiveMathRange() {
+        root.activeMathRange = findMathAtCursor()
+    }
+
+    function requestEditActiveEquation() {
+        const ctx = equationEditorContext(true)
+        if (ctx) {
+            root.openEquationEditor(ctx)
+        }
+    }
+
     function toggleDocumentOutline() {
         root.outlineVisible = !root.outlineVisible
         if (root.outlineVisible) {
@@ -1174,6 +1386,13 @@ Item {
                 onCursorPositionChanged: {
                     cursorSyncDebounce.restart()
                     outlinePanel.refresh()
+                    root.refreshActiveMathRange()
+                }
+
+                onContextMenuRequested: (globalX, globalY, textPos) => {
+                    root.refreshActiveMathRange()
+                    const local = editorViewport.mapFromGlobal(globalX, globalY)
+                    editorContextMenu.popup(editorViewport, local.x, local.y)
                 }
 
                 Component.onCompleted: {
@@ -1183,6 +1402,7 @@ Item {
                     Qt.callLater(() => {
                         editor.resetViewportScroll()
                         editor.updateCurrentLineHighlight()
+                        root.refreshActiveMathRange()
                     })
                 }
 
@@ -1192,6 +1412,7 @@ Item {
                         if (editor.text !== root.document.text) {
                             editor.text = root.document.text
                         }
+                        root.refreshActiveMathRange()
                     }
                     function onFilePathChanged() {
                         if (root.document.filePath.length === 0) {
@@ -1203,6 +1424,7 @@ Item {
                     }
                 }
             }
+
         }
 
         }
@@ -1213,6 +1435,37 @@ Item {
                 if (!root.scrollSyncLock) {
                     editorScrollSyncDebounce.restart()
                 }
+            }
+        }
+
+        Controls.Menu {
+            id: editorContextMenu
+
+            Controls.MenuItem {
+                text: i18nc("@action", "Edit Equation…")
+                enabled: root.activeMathRange !== null
+                onTriggered: root.requestEditActiveEquation()
+            }
+            Controls.MenuSeparator {}
+            Controls.MenuItem {
+                text: i18nc("@action", "Cut")
+                enabled: editor.selectedText.length > 0
+                onTriggered: editor.cut()
+            }
+            Controls.MenuItem {
+                text: i18nc("@action", "Copy")
+                enabled: editor.selectedText.length > 0
+                onTriggered: editor.copy()
+            }
+            Controls.MenuItem {
+                text: i18nc("@action", "Paste")
+                enabled: editor.canPaste
+                onTriggered: editor.paste()
+            }
+            Controls.MenuSeparator {}
+            Controls.MenuItem {
+                text: i18nc("@action", "Select All")
+                onTriggered: editor.selectAll()
             }
         }
 

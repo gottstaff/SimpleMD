@@ -67,6 +67,20 @@ qt_add_resources(simplemd "preview_assets"
         ${katex_fonts}
 )
 
+get_filename_component(EQUATION_RES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resources/equation" ABSOLUTE)
+file(GLOB mathlive_fonts CONFIGURE_DEPENDS "${EQUATION_RES_DIR}/vendor/fonts/*.woff2")
+
+qt_add_resources(simplemd "equation_assets"
+    PREFIX "/equation"
+    BASE "${EQUATION_RES_DIR}"
+    FILES
+        "${EQUATION_RES_DIR}/equation-editor.html"
+        "${EQUATION_RES_DIR}/vendor/mathlive.min.js"
+        "${EQUATION_RES_DIR}/vendor/mathlive-fonts.css"
+        "${EQUATION_RES_DIR}/vendor/mathlive-static.css"
+        ${mathlive_fonts}
+)
+
 ecm_target_qml_sources(simplemd
     SOURCES
         Main.qml
@@ -76,6 +90,7 @@ ecm_target_qml_sources(simplemd
         SearchBar.qml
         AdaptiveDialogBody.qml
         StyledScrollBar.qml
+        EquationEditorDialog.qml
         documentoutline.js
         editorhelpers.js
         editorfonts.js

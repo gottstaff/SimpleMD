@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="vendor/mathlive-fonts.css">
+  <link rel="stylesheet" href="vendor/mathlive-static.css">
+  <style>
+    :root {
+      --bg: #fafafa;
+      --text: #1a1a1a;
+      --border: rgba(26, 26, 26, 0.16);
+      --field-bg: #ffffff;
+      --focus: rgba(41, 128, 185, 0.75);
+      --keyboard-background: var(--bg);
+      --keyboard-toolbar-background: transparent;
+      --keyboard-toolbar-text: var(--text);
+      --keyboard-border: transparent;
+      --keyboard-horizontal-rule: transparent;
+      --keycap-background: rgba(127, 127, 127, 0.12);
+      --keycap-text: var(--text);
+      --keycap-secondary-background: rgba(127, 127, 127, 0.18);
+      --keycap-secondary-text: var(--text);
+      --keycap-border: transparent;
+      --keycap-border-bottom: transparent;
+      --keycap-secondary-border: transparent;
+      --keycap-secondary-border-bottom: transparent;
+      --keycap-height: 40px;
+      --keycap-font-size: 17px;
+      --keycap-small-font-size: 12px;
+      --keycap-extra-small-font-size: 11px;
+      --keycap-shift-font-size: 10px;
+      --keycap-glyph-size: 18px;
+      --keycap-glyph-size-lg: 22px;
+      --keycap-gap: 4px;
+      --keyboard-toolbar-font-size: 15px;
+      --keyboard-padding-top: 2px;
+      --keyboard-padding-bottom: 6px;
+      --keyboard-padding-horizontal: 0px;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+      font-family: system-ui, sans-serif;
+    }
+    #wrap {
+      width: 100%;
+      height: 100%;
+      padding: 1px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 320px;
+      background: var(--bg);
+    }
+    #mf {
+      flex: 1 1 auto;
+      width: 100%;
+      min-height: 140px;
+      font-size: 1.45em;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--field-bg);
+      color: var(--text);
+      outline: none;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    #mf:focus-within {
+      border-color: var(--focus);
+    }
+    #keyboard-host {
+      position: relative;
+      flex: 0 0 auto;
+      width: 100%;
+      min-height: 0;
+      overflow: hidden;
+      border: none;
+      border-radius: 0;
+      background: var(--bg);
+      box-shadow: none;
+    }
+    #keyboard-host .ML__keyboard,
+    #keyboard-host .MLK__backdrop,
+    #keyboard-host .MLK__plate {
+      background: var(--bg) !important;
+      box-shadow: none !important;
+      border: none !important;
+      border-top: none !important;
+    }
+    #keyboard-host .ML__keyboard.is-visible > .MLK__backdrop {
+      box-shadow: none !important;
+      border: none !important;
+      border-top: none !important;
+    }
+    #keyboard-host .MLK__toolbar {
+      background: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+      padding-left: 0 !important;
+      padding-right: 0 !important;
+    }
+    #keyboard-host .MLK__keycap[data-key="hide-keyboard"],
+    #keyboard-host .action[data-key="hide-keyboard"] {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="keyboard-host" aria-label="Math keyboard"></div>
+  </div>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="vendor/mathlive.min.js"></script>
+  <script>
+    (function () {
+      const MathfieldElement = (window.MathLive && window.MathLive.MathfieldElement)
+        || window.MathfieldElement;
+      const wrap = document.getElementById("wrap");
+      const keyboardHost = document.getElementById("keyboard-host");
+      if (!MathfieldElement) {
+        wrap.textContent = "MathLive failed to load.";
+        return;
+      }
+
+      const fontsUrl = new URL("vendor/fonts", window.location.href).href;
+      MathfieldElement.fontsDirectory = fontsUrl.replace(/\/?$/, "/");
+
+      const mf = new MathfieldElement();
+      mf.id = "mf";
+      mf.mathVirtualKeyboardPolicy = "manual";
+      mf.setAttribute("virtual-keyboard-policy", "manual");
+      wrap.insertBefore(mf, keyboardHost);
+
+      let suppressNotify = false;
+      let bridge = null;
+      let chromeObserver = null;
+      let layoutsConfigured = false;
+      let keyboardAttached = false;
+
+      // MathLive 0.111.4: addRow* seeds placeholders; addColumn* inserts empty cells.
+      // VK/menu hit mf._mathfield.executeCommand (not the element method), and a
+      // latex round-trip keeps `& &` empty — so rewrite vacant cells to \placeholder{}.
+      let fixingPlaceholders = false;
+      function commandName(selector) {
+        if (Array.isArray(selector)) {
+          return String(selector[0] || "");
+        }
+        return String(selector || "");
+      }
+      function isAddColumnCommand(name) {
+        const n = String(name || "").replace(/_/g, "-");
+        return n === "addColumnAfter" || n === "addColumnBefore"
+          || n === "add-column-after" || n === "add-column-before";
+      }
+      function fillEmptyTabularCells(tex) {
+        if (!tex || tex.indexOf("&") < 0) {
+          return tex;
+        }
+        let out = tex;
+        let prev;
+        do {
+          prev = out;
+          out = out.replace(/([^\\]|^)&(\s*)&/g, "$1&$2\\placeholder{} &");
+          out = out.replace(/([^\\]|^)&(\s*)\\\\/g, "$1&$2\\placeholder{} \\\\");
+          out = out.replace(/([^\\]|^)&(\s*)(\\end\s*\{)/g, "$1&$2\\placeholder{} $3");
+          out = out.replace(/(\\begin\s*\{[^}]+\})(\s*)&/g, "$1$2\\placeholder{} &");
+          out = out.replace(/(\\\\)(\s*)&/g, "$1$2\\placeholder{} &");
+        } while (out !== prev);
+        return out;
+      }
+      function rematerializeColumnPlaceholders() {
+        if (fixingPlaceholders) {
+          return;
+        }
+        let pos;
+        try { pos = mf.position; } catch (e) { pos = undefined; }
+        let tex = "";
+        try { tex = mf.getValue("latex") || ""; } catch (e) { tex = mf.value || ""; }
+        const filled = fillEmptyTabularCells(tex);
+        if (filled === tex) {
+          return;
+        }
+        fixingPlaceholders = true;
+        suppressNotify = true;
+        try {
+          mf.setValue(filled, { silenceNotifications: true });
+        } catch (e) {
+          try { mf.value = filled; } catch (e2) {}
+        }
+        if (typeof pos === "number") {
+          try { mf.position = pos; } catch (e) {}
+        }
+        setTimeout(function () {
+          fixingPlaceholders = false;
+          suppressNotify = false;
+          notifyLatexChanged();
+        }, 0);
+      }
+      function patchControllerExecuteCommand() {
+        const controller = mf._mathfield;
+        if (!controller || controller.__simplemdColPatch) {
+          return !!controller;
+        }
+        const native = controller.executeCommand.bind(controller);
+        controller.executeCommand = function (selector) {
+          const result = native(selector);
+          if (isAddColumnCommand(commandName(selector))) {
+            rematerializeColumnPlaceholders();
+          }
+          return result;
+        };
+        controller.__simplemdColPatch = true;
+        return true;
+      }
+      patchControllerExecuteCommand();
+      // Element API (mathCommand bridge) also rematerializes.
+      const nativeElementExecute = mf.executeCommand.bind(mf);
+      mf.executeCommand = function () {
+        const selector = arguments.length <= 1
+          ? arguments[0]
+          : [arguments[0]].concat([].slice.call(arguments, 1));
+        const result = nativeElementExecute.apply(mf, arguments);
+        if (isAddColumnCommand(commandName(selector))) {
+          rematerializeColumnPlaceholders();
+        }
+        return result;
+      };
+      // Safety net: any edit that leaves vacant `&` cells (VK, &, menu).
+      mf.addEventListener("input", function () {
+        if (!fixingPlaceholders) {
+          rematerializeColumnPlaceholders();
+        }
+      });
+
+      // Hide field toggle buttons only — do not hide the context menu popup.
+      const chromeHideCss = [
+        ".ML__toggles,",
+        ".ML__toggles--vertical,",
+        ".ML__virtual-keyboard-toggle,",
+        ".ML__menu-toggle,",
+        "[part='menu-toggle'],",
+        "[part='virtual-keyboard-toggle'] {",
+        "  display: none !important;",
+        "  width: 0 !important;",
+        "  height: 0 !important;",
+        "  opacity: 0 !important;",
+        "  pointer-events: none !important;",
+        "}"
+      ].join("\n");
+
+      // LyX-inspired VK tabs: KaTeX-safe inserts; AMS extras on long-press variants.
+      const opsLayout = {
+        label: "±",
+        tooltip: "Operators",
+        rows: [
+          [
+            { class: "small", label: "+", insert: "+" },
+            { class: "small", label: "−", insert: "-" },
+            { class: "small", label: "±", insert: "\\pm", variants: [
+              { class: "small", label: "∓", insert: "\\mp" }
+            ]},
+            { class: "small", label: "×", insert: "\\times", variants: [
+              { class: "small", label: "∗", insert: "\\ast" },
+              { class: "small", label: "⋆", insert: "\\star" },
+              { class: "small", label: "⋇", insert: "\\divideontimes" }
+            ]},
+            { class: "small", label: "÷", insert: "\\div" },
+            { class: "small", label: "·", insert: "\\cdot", variants: [
+              { class: "small", label: "∙", insert: "\\bullet" },
+              { class: "small", label: "∘", insert: "\\circ" }
+            ]},
+            { class: "small", label: "∗", insert: "\\ast" },
+            { class: "small", label: "∘", insert: "\\circ" },
+            { class: "small", label: "†", insert: "\\dagger", variants: [
+              { class: "small", label: "‡", insert: "\\ddagger" }
+            ]},
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "∩", insert: "\\cap", variants: [
+              { class: "small", label: "⊓", insert: "\\sqcap" }
+            ]},
+            { class: "small", label: "∪", insert: "\\cup", variants: [
+              { class: "small", label: "⊔", insert: "\\sqcup" },
+              { class: "small", label: "⊎", insert: "\\uplus" }
+            ]},
+            { class: "small", label: "∨", insert: "\\vee" },
+            { class: "small", label: "∧", insert: "\\wedge" },
+            { class: "small", label: "∖", insert: "\\setminus" },
+            { class: "small", label: "⊎", insert: "\\uplus" },
+            { class: "small", label: "⊓", insert: "\\sqcap" },
+            { class: "small", label: "⊔", insert: "\\sqcup" },
+            { class: "small", label: "≀", insert: "\\wr" }
+          ],
+          [
+            { class: "small", label: "⊕", insert: "\\oplus", variants: [
+              { class: "small", label: "⊞", insert: "\\boxplus" }
+            ]},
+            { class: "small", label: "⊗", insert: "\\otimes", variants: [
+              { class: "small", label: "⊠", insert: "\\boxtimes" }
+            ]},
+            { class: "small", label: "⊖", insert: "\\ominus", variants: [
+              { class: "small", label: "⊟", insert: "\\boxminus" }
+            ]},
+            { class: "small", label: "⊘", insert: "\\oslash" },
+            { class: "small", label: "⊙", insert: "\\odot", variants: [
+              { class: "small", label: "⊡", insert: "\\boxdot" }
+            ]},
+            { class: "small", label: "△", insert: "\\triangle" },
+            { class: "small", label: "▽", insert: "\\triangledown" },
+            { class: "small", label: "⋆", insert: "\\star" },
+            { class: "small", label: "∗", insert: "\\ast" }
+          ],
+          [
+            {
+              class: "small", label: "∑ᵢⁿ", insert: "\\sum_{#?}^{#?}",
+              variants: [
+                { class: "small", label: "∑", insert: "\\sum" },
+                { class: "small", label: "∑↓", insert: "\\sum\\limits_{#?}^{#?}" }
+              ]
+            },
+            {
+              class: "small", label: "∏ᵢⁿ", insert: "\\prod_{#?}^{#?}",
+              variants: [{ class: "small", label: "∏", insert: "\\prod" }]
+            },
+            {
+              class: "small", label: "∫ₐᵇ", insert: "\\int_{#?}^{#?}",
+              variants: [
+                { class: "small", label: "∫", insert: "\\int" },
+                { class: "small", label: "∮", insert: "\\oint_{#?}" }
+              ]
+            },
+            { class: "small", label: "⋃", insert: "\\bigcup_{#?}" },
+            { class: "small", label: "⋂", insert: "\\bigcap_{#?}" },
+            { class: "small", label: "□ₙ", insert: "{#0}_{#?}" },
+            { class: "small", label: "□ⁿ", insert: "{#0}^{#?}" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      const relLayout = {
+        label: "=",
+        tooltip: "Relations",
+        rows: [
+          [
+            { class: "small", label: "=", insert: "=" },
+            { class: "small", label: "≠", insert: "\\neq" },
+            { class: "small", label: "≈", insert: "\\approx", variants: [
+              { class: "small", label: "≅", insert: "\\cong" },
+              { class: "small", label: "≂", insert: "\\eqsim" }
+            ]},
+            { class: "small", label: "≡", insert: "\\equiv" },
+            { class: "small", label: "∼", insert: "\\sim", variants: [
+              { class: "small", label: "≃", insert: "\\simeq" },
+              { class: "small", label: "≈", insert: "\\approx" }
+            ]},
+            { class: "small", label: "≃", insert: "\\simeq" },
+            { class: "small", label: "≅", insert: "\\cong" },
+            { class: "small", label: "∝", insert: "\\propto" },
+            { class: "small", label: "≐", insert: "\\doteq" },
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "<", insert: "<" },
+            { class: "small", label: ">", insert: ">" },
+            { class: "small", label: "≤", insert: "\\leq", variants: [
+              { class: "small", label: "≦", insert: "\\leqq" },
+              { class: "small", label: "⩽", insert: "\\leqslant" }
+            ]},
+            { class: "small", label: "≥", insert: "\\geq", variants: [
+              { class: "small", label: "≧", insert: "\\geqq" },
+              { class: "small", label: "⩾", insert: "\\geqslant" }
+            ]},
+            { class: "small", label: "≪", insert: "\\ll", variants: [
+              { class: "small", label: "⋘", insert: "\\lll" }
+            ]},
+            { class: "small", label: "≫", insert: "\\gg", variants: [
+              { class: "small", label: "⋙", insert: "\\ggg" }
+            ]},
+            { class: "small", label: "≺", insert: "\\prec", variants: [
+              { class: "small", label: "⪯", insert: "\\preceq" }
+            ]},
+            { class: "small", label: "≻", insert: "\\succ", variants: [
+              { class: "small", label: "⪰", insert: "\\succeq" }
+            ]},
+            { class: "small", label: "≰", insert: "\\nleq", variants: [
+              { class: "small", label: "≱", insert: "\\ngeq" },
+              { class: "small", label: "⊀", insert: "\\nprec" },
+              { class: "small", label: "⊁", insert: "\\nsucc" }
+            ]}
+          ],
+          [
+            { class: "small", label: "∈", insert: "\\in" },
+            { class: "small", label: "∉", insert: "\\notin" },
+            { class: "small", label: "∋", insert: "\\ni" },
+            { class: "small", label: "⊂", insert: "\\subset", variants: [
+              { class: "small", label: "⊊", insert: "\\subsetneq" }
+            ]},
+            { class: "small", label: "⊃", insert: "\\supset", variants: [
+              { class: "small", label: "⊋", insert: "\\supsetneq" }
+            ]},
+            { class: "small", label: "⊆", insert: "\\subseteq", variants: [
+              { class: "small", label: "⊈", insert: "\\nsubseteq" }
+            ]},
+            { class: "small", label: "⊇", insert: "\\supseteq", variants: [
+              { class: "small", label: "⊉", insert: "\\nsupseteq" }
+            ]},
+            { class: "small", label: "∅", insert: "\\emptyset" },
+            { class: "small", label: "⊄", insert: "\\not\\subset" }
+          ],
+          [
+            { class: "small", label: "⊥", insert: "\\perp" },
+            { class: "small", label: "∥", insert: "\\parallel", variants: [
+              { class: "small", label: "∦", insert: "\\nparallel" }
+            ]},
+            { class: "small", label: "⊢", insert: "\\vdash" },
+            { class: "small", label: "⊨", insert: "\\models" },
+            { class: "small", label: "⊤", insert: "\\top" },
+            { class: "small", label: "⊥", insert: "\\bot" },
+            { class: "small", label: "⋈", insert: "\\bowtie" },
+            { class: "small", label: "≜", insert: "\\triangleq" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      const arrowsLayout = {
+        label: "→",
+        tooltip: "Arrows",
+        rows: [
+          [
+            { class: "small", label: "→", insert: "\\to", variants: [
+              { class: "small", label: "⟶", insert: "\\longrightarrow" },
+              { class: "small", label: "↦", insert: "\\mapsto" }
+            ]},
+            { class: "small", label: "←", insert: "\\leftarrow", variants: [
+              { class: "small", label: "⟵", insert: "\\longleftarrow" }
+            ]},
+            { class: "small", label: "↔", insert: "\\leftrightarrow", variants: [
+              { class: "small", label: "⟷", insert: "\\longleftrightarrow" }
+            ]},
+            { class: "small", label: "⇒", insert: "\\Rightarrow", variants: [
+              { class: "small", label: "⟹", insert: "\\Longrightarrow" }
+            ]},
+            { class: "small", label: "⇐", insert: "\\Leftarrow", variants: [
+              { class: "small", label: "⟸", insert: "\\Longleftarrow" }
+            ]},
+            { class: "small", label: "⇔", insert: "\\Leftrightarrow", variants: [
+              { class: "small", label: "⟺", insert: "\\Longleftrightarrow" }
+            ]},
+            { class: "small", label: "↦", insert: "\\mapsto", variants: [
+              { class: "small", label: "⟼", insert: "\\longmapsto" }
+            ]},
+            { class: "small", label: "↪", insert: "\\hookrightarrow" },
+            { class: "small", label: "↩", insert: "\\hookleftarrow" },
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "⇀", insert: "\\rightharpoonup" },
+            { class: "small", label: "⇁", insert: "\\rightharpoondown" },
+            { class: "small", label: "↼", insert: "\\leftharpoonup" },
+            { class: "small", label: "↽", insert: "\\leftharpoondown" },
+            { class: "small", label: "⇄", insert: "\\rightleftarrows" },
+            { class: "small", label: "⇆", insert: "\\leftrightarrows" },
+            { class: "small", label: "⇉", insert: "\\rightrightarrows" },
+            { class: "small", label: "⇇", insert: "\\leftleftarrows" },
+            { class: "small", label: "↝", insert: "\\rightsquigarrow" }
+          ],
+          [
+            { class: "small", label: "↑", insert: "\\uparrow" },
+            { class: "small", label: "↓", insert: "\\downarrow" },
+            { class: "small", label: "↕", insert: "\\updownarrow" },
+            { class: "small", label: "⇑", insert: "\\Uparrow" },
+            { class: "small", label: "⇓", insert: "\\Downarrow" },
+            { class: "small", label: "⇕", insert: "\\Updownarrow" },
+            { class: "small", label: "↗", insert: "\\nearrow" },
+            { class: "small", label: "↘", insert: "\\searrow" },
+            { class: "small", label: "↖", insert: "\\nwarrow" },
+            { class: "small", label: "↙", insert: "\\swarrow" }
+          ],
+          [
+            { class: "small", label: "↛", insert: "\\nrightarrow" },
+            { class: "small", label: "↚", insert: "\\nleftarrow" },
+            { class: "small", label: "⇏", insert: "\\nRightarrow" },
+            { class: "small", label: "⇍", insert: "\\nLeftarrow" },
+            { class: "small", label: "⇎", insert: "\\nLeftrightarrow" },
+            { class: "small", label: "⇝", insert: "\\rightsquigarrow" },
+            { class: "small", label: "⇍", insert: "\\nLeftarrow" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      const structuresLayout = {
+        label: "⊞",
+        tooltip: "Structures",
+        rows: [
+          [
+            { class: "small", label: "a⁄b", insert: "\\frac{#?}{#?}" },
+            { class: "small", label: "t⁄", insert: "\\tfrac{#?}{#?}" },
+            { class: "small", label: "d⁄", insert: "\\dfrac{#?}{#?}" },
+            { class: "small", label: "√", insert: "\\sqrt{#0}" },
+            { class: "small", label: "ⁿ√", insert: "\\sqrt[#?]{#0}" },
+            { class: "small", label: "□ₙ", insert: "{#0}_{#?}" },
+            { class: "small", label: "□ⁿ", insert: "{#0}^{#?}" },
+            { class: "small", label: "□ₙⁿ", insert: "{#0}_{#?}^{#?}" },
+            { class: "small", label: "nCk", insert: "\\binom{#?}{#?}" },
+            { label: "[backspace]" }
+          ],
+          [
+            {
+              class: "small", label: "∑ᵢⁿ", insert: "\\sum_{#?}^{#?}",
+              variants: [
+                { class: "small", label: "∑", insert: "\\sum" },
+                { class: "small", label: "∑↓", insert: "\\sum\\limits_{#?}^{#?}" },
+                { class: "small", label: "∑ᵢ", insert: "\\sum_{#?}" }
+              ]
+            },
+            {
+              class: "small", label: "∏ᵢⁿ", insert: "\\prod_{#?}^{#?}",
+              variants: [
+                { class: "small", label: "∏", insert: "\\prod" },
+                { class: "small", label: "∐ᵢⁿ", insert: "\\coprod_{#?}^{#?}" }
+              ]
+            },
+            {
+              class: "small", label: "∫ₐᵇ", insert: "\\int_{#?}^{#?}",
+              variants: [
+                { class: "small", label: "∫", insert: "\\int" },
+                { class: "small", label: "∬", insert: "\\iint_{#?}" },
+                { class: "small", label: "∭", insert: "\\iiint_{#?}" },
+                { class: "small", label: "∮", insert: "\\oint_{#?}" }
+              ]
+            },
+            { class: "small", label: "limₙ", insert: "\\lim_{#?}" },
+            { class: "small", label: "d/dx", insert: "\\frac{\\mathrm{d}}{\\mathrm{d}#?}" },
+            { class: "small", label: "∂/∂", insert: "\\frac{\\partial}{\\partial #?}" },
+            { class: "small", label: "stack", insert: "\\substack{#? \\\\ #?}" },
+            { class: "small", label: "under", insert: "\\underset{#?}{#0}" },
+            { class: "small", label: "over", insert: "\\overset{#?}{#0}" }
+          ],
+          [
+            { class: "small", label: "( )", insert: "\\left({#0}\\right)" },
+            { class: "small", label: "[ ]", insert: "\\left[{#0}\\right]" },
+            { class: "small", label: "{ }", insert: "\\left\\{{#0}\\right\\}" },
+            { class: "small", label: "| |", insert: "\\left|{#0}\\right|" },
+            { class: "small", label: "‖ ‖", insert: "\\left\\|{#0}\\right\\|" },
+            { class: "small", label: "⟨ ⟩", insert: "\\left\\langle{#0}\\right\\rangle" },
+            { class: "small", label: "⌊ ⌋", insert: "\\left\\lfloor{#0}\\right\\rfloor" },
+            { class: "small", label: "⌈ ⌉", insert: "\\left\\lceil{#0}\\right\\rceil" },
+            { class: "small", label: "cases", insert: "\\begin{cases}#? \\\\ #?\\end{cases}" }
+          ],
+          [
+            { class: "small", label: "|x|", insert: "\\lvert{#0}\\rvert" },
+            { class: "small", label: "‖x‖", insert: "\\lVert{#0}\\rVert" },
+            { class: "small", label: "⟨x⟩", insert: "\\langle{#0}\\rangle" },
+            { class: "small", label: "⌊x⌋", insert: "\\lfloor{#0}\\rfloor" },
+            { class: "small", label: "⌈x⌉", insert: "\\lceil{#0}\\rceil" },
+            { class: "small", label: "align", insert: "\\begin{aligned}#? &= #? \\\\ #? &= #?\\end{aligned}" },
+            { class: "small", label: "_{ }", insert: "_{#?}" },
+            { class: "small", label: "^{ }", insert: "^{#?}" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      const matrixLayout = {
+        label: "▦",
+        tooltip: "Matrix",
+        rows: [
+          [
+            { class: "small", label: "(2×2)", insert: "\\begin{pmatrix}#? & #? \\\\ #? & #?\\end{pmatrix}" },
+            { class: "small", label: "[2×2]", insert: "\\begin{bmatrix}#? & #? \\\\ #? & #?\\end{bmatrix}" },
+            { class: "small", label: "{2×2}", insert: "\\begin{Bmatrix}#? & #? \\\\ #? & #?\\end{Bmatrix}" },
+            { class: "small", label: "|2×2|", insert: "\\begin{vmatrix}#? & #? \\\\ #? & #?\\end{vmatrix}" },
+            { class: "small", label: "‖2×2‖", insert: "\\begin{Vmatrix}#? & #? \\\\ #? & #?\\end{Vmatrix}" },
+            { class: "small", label: "2×2", insert: "\\begin{matrix}#? & #? \\\\ #? & #?\\end{matrix}" },
+            { class: "small", label: "small", insert: "\\begin{smallmatrix}#? & #? \\\\ #? & #?\\end{smallmatrix}" },
+            { class: "small", label: "vec", insert: "\\begin{pmatrix}#? \\\\ #?\\end{pmatrix}" },
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "(3×3)", insert: "\\begin{pmatrix}#? & #? & #? \\\\ #? & #? & #? \\\\ #? & #? & #?\\end{pmatrix}" },
+            { class: "small", label: "[3×3]", insert: "\\begin{bmatrix}#? & #? & #? \\\\ #? & #? & #? \\\\ #? & #? & #?\\end{bmatrix}" },
+            { class: "small", label: "|3×3|", insert: "\\begin{vmatrix}#? & #? & #? \\\\ #? & #? & #? \\\\ #? & #? & #?\\end{vmatrix}" },
+            { class: "small", label: "3×1", insert: "\\begin{pmatrix}#? \\\\ #? \\\\ #?\\end{pmatrix}" },
+            { class: "small", label: "1×3", insert: "\\begin{pmatrix}#? & #? & #?\\end{pmatrix}" },
+            { class: "small", label: "diag", insert: "\\begin{pmatrix}#? & 0 \\\\ 0 & #?\\end{pmatrix}" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ],
+          [
+            {
+              class: "small action",
+              label: "+row",
+              command: "addRowAfter",
+              variants: [{ label: "+row↑", command: "addRowBefore" }]
+            },
+            {
+              class: "small action",
+              label: "+col",
+              command: "addColumnAfter",
+              variants: [{ label: "+col←", command: "addColumnBefore" }]
+            },
+            { class: "small action", label: "−row", command: "removeRow" },
+            { class: "small action", label: "−col", command: "removeColumn" },
+            { class: "small", label: "&", insert: "&" },
+            { class: "small", label: "\\\\", insert: "\\\\" }
+          ],
+          [
+            { class: "small", label: "( )", command: ["setEnvironment", "pmatrix"] },
+            { class: "small", label: "[ ]", command: ["setEnvironment", "bmatrix"] },
+            { class: "small", label: "{ }", command: ["setEnvironment", "Bmatrix"] },
+            { class: "small", label: "| |", command: ["setEnvironment", "vmatrix"] },
+            { class: "small", label: "‖ ‖", command: ["setEnvironment", "Vmatrix"] },
+            { class: "small", label: "none", command: ["setEnvironment", "matrix"] },
+            { class: "small", label: "small", command: ["setEnvironment", "smallmatrix"] }
+          ]
+        ]
+      };
+
+      const accentsLayout = {
+        label: "â",
+        tooltip: "Accents",
+        rows: [
+          [
+            { class: "small", label: "â", insert: "\\hat{#0}" },
+            { class: "small", label: "ā", insert: "\\bar{#0}" },
+            { class: "small", label: "ã", insert: "\\tilde{#0}" },
+            { class: "small", label: "a⃗", insert: "\\vec{#0}" },
+            { class: "small", label: "ȧ", insert: "\\dot{#0}" },
+            { class: "small", label: "ä", insert: "\\ddot{#0}" },
+            { class: "small", label: "ă", insert: "\\breve{#0}" },
+            { class: "small", label: "ǎ", insert: "\\check{#0}" },
+            { class: "small", label: "á", insert: "\\acute{#0}" },
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "à", insert: "\\grave{#0}" },
+            { class: "small", label: "â̂", insert: "\\widehat{#0}" },
+            { class: "small", label: "ã̃", insert: "\\widetilde{#0}" },
+            { class: "small", label: "a̅", insert: "\\overline{#0}" },
+            { class: "small", label: "a̲", insert: "\\underline{#0}" },
+            { class: "small", label: "a⃗→", insert: "\\overrightarrow{#0}" },
+            { class: "small", label: "←a", insert: "\\overleftarrow{#0}" },
+            { class: "small", label: "↔a", insert: "\\overleftrightarrow{#0}" }
+          ],
+          [
+            { class: "small", label: "⏞", insert: "\\overbrace{#0}" },
+            { class: "small", label: "⏟", insert: "\\underbrace{#0}" },
+            { class: "small", label: "√̅", insert: "\\overline{\\sqrt{#0}}" },
+            { class: "small", label: "x′", insert: "{#0}'" },
+            { class: "small", label: "x″", insert: "{#0}''" },
+            { class: "small", label: "x‴", insert: "{#0}'''" }
+          ],
+          [
+            { class: "small", label: "rm", insert: "\\mathrm{#0}" },
+            { class: "small", label: "bf", insert: "\\mathbf{#0}" },
+            { class: "small", label: "it", insert: "\\mathit{#0}" },
+            { class: "small", label: "bb", insert: "\\mathbb{#0}" },
+            { class: "small", label: "cal", insert: "\\mathcal{#0}" },
+            { class: "small", label: "frak", insert: "\\mathfrak{#0}" },
+            { class: "small", label: "sf", insert: "\\mathsf{#0}" },
+            { class: "small", label: "tt", insert: "\\mathtt{#0}" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      const functionsLayout = {
+        label: "ƒ",
+        tooltip: "Functions",
+        rows: [
+          [
+            { class: "small", label: "sin", insert: "\\sin" },
+            { class: "small", label: "cos", insert: "\\cos" },
+            { class: "small", label: "tan", insert: "\\tan" },
+            { class: "small", label: "csc", insert: "\\csc" },
+            { class: "small", label: "sec", insert: "\\sec" },
+            { class: "small", label: "cot", insert: "\\cot" },
+            { class: "small", label: "arcsin", insert: "\\arcsin" },
+            { class: "small", label: "arccos", insert: "\\arccos" },
+            { class: "small", label: "arctan", insert: "\\arctan" },
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "sinh", insert: "\\sinh" },
+            { class: "small", label: "cosh", insert: "\\cosh" },
+            { class: "small", label: "tanh", insert: "\\tanh" },
+            { class: "small", label: "coth", insert: "\\coth" },
+            { class: "small", label: "log", insert: "\\log" },
+            { class: "small", label: "ln", insert: "\\ln" },
+            { class: "small", label: "lg", insert: "\\lg" },
+            { class: "small", label: "exp", insert: "\\exp" },
+            { class: "small", label: "logₙ", insert: "\\log_{#?}" }
+          ],
+          [
+            { class: "small", label: "limₙ", insert: "\\lim_{#?}" },
+            {
+              class: "small", label: "lim", insert: "\\lim",
+              variants: [
+                { class: "small", label: "liminf", insert: "\\liminf_{#?}" },
+                { class: "small", label: "limsup", insert: "\\limsup_{#?}" }
+              ]
+            },
+            { class: "small", label: "min", insert: "\\min" },
+            { class: "small", label: "max", insert: "\\max" },
+            { class: "small", label: "sup", insert: "\\sup" },
+            { class: "small", label: "inf", insert: "\\inf" },
+            { class: "small", label: "det", insert: "\\det" },
+            { class: "small", label: "dim", insert: "\\dim" },
+            { class: "small", label: "ker", insert: "\\ker" }
+          ],
+          [
+            { class: "small", label: "deg", insert: "\\deg" },
+            { class: "small", label: "arg", insert: "\\arg" },
+            { class: "small", label: "gcd", insert: "\\gcd" },
+            { class: "small", label: "hom", insert: "\\hom" },
+            { class: "small", label: "Pr", insert: "\\Pr" },
+            { class: "small", label: "mod", insert: "\\bmod" },
+            { class: "small", label: "op", insert: "\\operatorname{#?}" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      const miscLayout = {
+        label: "···",
+        tooltip: "Miscellaneous",
+        rows: [
+          [
+            { class: "small", label: "∞", insert: "\\infty" },
+            { class: "small", label: "∂", insert: "\\partial" },
+            { class: "small", label: "∇", insert: "\\nabla" },
+            { class: "small", label: "ℵ", insert: "\\aleph" },
+            { class: "small", label: "ℏ", insert: "\\hbar" },
+            { class: "small", label: "ℓ", insert: "\\ell" },
+            { class: "small", label: "ℜ", insert: "\\Re" },
+            { class: "small", label: "ℑ", insert: "\\Im" },
+            { class: "small", label: "℘", insert: "\\wp" },
+            { label: "[backspace]" }
+          ],
+          [
+            { class: "small", label: "…", insert: "\\ldots" },
+            { class: "small", label: "⋯", insert: "\\cdots" },
+            { class: "small", label: "⋮", insert: "\\vdots" },
+            { class: "small", label: "⋱", insert: "\\ddots" },
+            { class: "small", label: "∴", insert: "\\therefore" },
+            { class: "small", label: "∵", insert: "\\because" },
+            { class: "small", label: "∃", insert: "\\exists" },
+            { class: "small", label: "∄", insert: "\\nexists" },
+            { class: "small", label: "∀", insert: "\\forall" }
+          ],
+          [
+            { class: "small", label: "ℕ", insert: "\\mathbb{N}" },
+            { class: "small", label: "ℤ", insert: "\\mathbb{Z}" },
+            { class: "small", label: "ℚ", insert: "\\mathbb{Q}" },
+            { class: "small", label: "ℝ", insert: "\\mathbb{R}" },
+            { class: "small", label: "ℂ", insert: "\\mathbb{C}" },
+            { class: "small", label: "ℙ", insert: "\\mathbb{P}" },
+            { class: "small", label: "𝟙", insert: "\\mathbb{1}" },
+            { class: "small", label: "∅", insert: "\\emptyset" },
+            { class: "small", label: "□", insert: "\\square" }
+          ],
+          [
+            { class: "small", label: "\\,", insert: "\\," },
+            { class: "small", label: "\\;", insert: "\\;" },
+            { class: "small", label: "\\!", insert: "\\!" },
+            { class: "small", label: "\\:", insert: "\\:" },
+            { class: "small", label: "quad", insert: "\\quad" },
+            { class: "small", label: "qquad", insert: "\\qquad" },
+            { class: "small", label: "°", insert: "^\\circ" },
+            { class: "small", label: "%", insert: "\\%" },
+            { label: "[left]" },
+            { label: "[right]" }
+          ]
+        ]
+      };
+
+      function injectChromeStyle(root) {
+        if (!root || root.querySelector("style[data-simplemd-hide-chrome]")) {
+          return;
+        }
+        const style = document.createElement("style");
+        style.setAttribute("data-simplemd-hide-chrome", "1");
+        style.textContent = chromeHideCss;
+        root.appendChild(style);
+      }
+
+      function removeToggleNodes(root) {
+        if (!root) {
+          return;
+        }
+        root.querySelectorAll(
+          ".ML__toggles, .ML__virtual-keyboard-toggle, .ML__menu-toggle"
+        ).forEach(function (node) {
+          node.remove();
+        });
+      }
+
+      function hideFieldChrome() {
+        try { mf.mathVirtualKeyboardPolicy = "manual"; } catch (e) {}
+        // Keep default menuItems so right-click / Alt+Space expose matrix ops.
+        try {
+          const root = mf.shadowRoot;
+          injectChromeStyle(root);
+          removeToggleNodes(root);
+          if (root && !chromeObserver) {
+            chromeObserver = new MutationObserver(function () {
+              injectChromeStyle(root);
+              removeToggleNodes(root);
+            });
+            chromeObserver.observe(root, { childList: true, subtree: true });
+          }
+        } catch (e) {}
+      }
+
+      function configureLayouts() {
+        const kb = window.mathVirtualKeyboard;
+        if (!kb || layoutsConfigured) {
+          return;
+        }
+        try {
+          kb.layouts = [
+            "numeric",
+            opsLayout,
+            relLayout,
+            arrowsLayout,
+            structuresLayout,
+            matrixLayout,
+            accentsLayout,
+            functionsLayout,
+            miscLayout,
+            "alphabetic",
+            "greek"
+          ];
+          layoutsConfigured = true;
+        } catch (e) {
+          console.warn("Failed to configure math keyboard layouts", e);
+        }
+      }
+
+      function fitKeyboardHost() {
+        const kb = window.mathVirtualKeyboard;
+        if (!kb) {
+          return;
+        }
+        const h = (kb.boundingRect && kb.boundingRect.height) || 0;
+        if (h > 0) {
+          const px = Math.ceil(h) + "px";
+          keyboardHost.style.height = px;
+          keyboardHost.style.minHeight = px;
+        }
+      }
+
+      function ensureKeyboard() {
+        const kb = window.mathVirtualKeyboard;
+        if (!kb) {
+          return;
+        }
+        patchControllerExecuteCommand();
+        configureLayouts();
+        if (!keyboardAttached || kb.container !== keyboardHost) {
+          try {
+            kb.container = keyboardHost;
+            keyboardAttached = true;
+          } catch (e) {}
+        }
+        if (!kb.visible) {
+          try {
+            kb.show({ animate: false });
+          } catch (e) {
+            try { kb.visible = true; } catch (e2) {}
+          }
+        }
+        fitKeyboardHost();
+      }
+
+      function currentLatex() {
+        try {
+          return mf.getValue("latex") || "";
+        } catch (e) {
+          return mf.value || "";
+        }
+      }
+
+      function notifyLatexChanged() {
+        if (suppressNotify) {
+          return;
+        }
+        const tex = currentLatex();
+        if (bridge && typeof bridge.onLatexChanged === "function") {
+          bridge.onLatexChanged(tex);
+        }
+      }
+
+      function focusFieldQuietly() {
+        hideFieldChrome();
+        ensureKeyboard();
+        try {
+          mf.focus({ preventScroll: true });
+        } catch (e) {
+          mf.focus();
+        }
+      }
+
+      window.setLatex = function (tex) {
+        suppressNotify = true;
+        try {
+          mf.setValue(tex || "", { silenceNotifications: true });
+        } catch (e) {
+          mf.value = tex || "";
+        }
+        hideFieldChrome();
+        ensureKeyboard();
+        setTimeout(function () { suppressNotify = false; }, 0);
+      };
+
+      window.getLatex = function () {
+        return currentLatex();
+      };
+
+      window.insertLatex = function (tex) {
+        if (!tex) {
+          return;
+        }
+        hideFieldChrome();
+        try {
+          mf.executeCommand(["insert", tex]);
+        } catch (e) {
+          window.setLatex(currentLatex() + tex);
+        }
+        focusFieldQuietly();
+        notifyLatexChanged();
+      };
+
+      window.setTheme = function (bg, text, fieldBg, border, keycapBg, keycapMuted) {
+        const root = document.documentElement.style;
+        if (bg) {
+          root.setProperty("--bg", bg);
+          root.setProperty("--keyboard-background", bg);
+        }
+        if (text) {
+          root.setProperty("--text", text);
+          root.setProperty("--keycap-text", text);
+          root.setProperty("--keycap-secondary-text", text);
+          root.setProperty("--keyboard-toolbar-text", text);
+        }
+        if (fieldBg) root.setProperty("--field-bg", fieldBg);
+        if (border) root.setProperty("--border", border);
+        if (keycapBg) root.setProperty("--keycap-background", keycapBg);
+        if (keycapMuted) root.setProperty("--keycap-secondary-background", keycapMuted);
+        document.body.style.background = bg || "";
+        document.body.style.color = text || "";
+        wrap.style.background = bg || "";
+        mf.style.background = fieldBg || "";
+        mf.style.color = text || "";
+        keyboardHost.style.background = bg || "";
+      };
+
+      window.focusMathField = function () {
+        focusFieldQuietly();
+      };
+
+      window.showMathKeyboard = function () {
+        ensureKeyboard();
+      };
+
+      window.mathUndo = function () {
+        try { return !!mf.executeCommand("undo"); } catch (e) { return false; }
+      };
+
+      window.mathRedo = function () {
+        try { return !!mf.executeCommand("redo"); } catch (e) { return false; }
+      };
+
+      window.mathCommand = function (name) {
+        if (!name) {
+          return false;
+        }
+        try {
+          const ok = !!mf.executeCommand(name);
+          notifyLatexChanged();
+          return ok;
+        } catch (e) {
+          return false;
+        }
+      };
+
+      window.mathSetEnvironment = function (env) {
+        if (!env) {
+          return false;
+        }
+        try {
+          const ok = !!mf.executeCommand(["setEnvironment", env]);
+          notifyLatexChanged();
+          return ok;
+        } catch (e) {
+          return false;
+        }
+      };
+
+      keyboardHost.addEventListener("pointerdown", function () {
+        if (document.activeElement !== mf) {
+          try {
+            mf.focus({ preventScroll: true });
+          } catch (e) {
+            mf.focus();
+          }
+        }
+      }, true);
+
+      mf.addEventListener("input", notifyLatexChanged);
+      mf.addEventListener("change", notifyLatexChanged);
+      mf.addEventListener("focus", function () {
+        hideFieldChrome();
+        ensureKeyboard();
+      });
+      mf.addEventListener("focusin", ensureKeyboard);
+      mf.addEventListener("geometrychange", hideFieldChrome);
+
+      if (window.mathVirtualKeyboard) {
+        window.mathVirtualKeyboard.addEventListener("geometrychange", fitKeyboardHost);
+      }
+
+      hideFieldChrome();
+      ensureKeyboard();
+      setTimeout(function () { hideFieldChrome(); ensureKeyboard(); }, 0);
+      setTimeout(function () { hideFieldChrome(); ensureKeyboard(); }, 150);
+
+      function initWebChannel() {
+        if (typeof QWebChannel === "undefined" || typeof qt === "undefined" || !qt.webChannelTransport) {
+          return;
+        }
+        new QWebChannel(qt.webChannelTransport, function (channel) {
+          bridge = channel.objects.equationBridge;
+          if (bridge && typeof bridge.pageReady === "function") {
+            bridge.pageReady();
+          }
+        });
+      }
+
+      initWebChannel();
+      window.equationEditorReady = true;
+    })();
+  </script>
+</body>
+</html>

@@ -35,6 +35,9 @@ Item {
     property var scrollFlickable: null
     property bool cursorScrollLock: false
 
+    // Global screen position of a right-click for host context menus.
+    signal contextMenuRequested(real globalX, real globalY, int textPos)
+
     readonly property real textLeadInset: Math.max(8, fontMetrics.ascent + 6)
     readonly property real textTrailInset: Math.max(6, fontMetrics.descent + 4)
     readonly property real lineSnapInset: Math.max(4, fontMetrics.height * 0.2)
@@ -443,6 +446,27 @@ Item {
                     root.paste()
                     event.accepted = true
                 }
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            cursorShape: Qt.IBeamCursor
+            onPressed: mouse => {
+                const localX = mouse.x
+                const localY = mouse.y
+                const pos = textArea.positionAt(localX, localY)
+                if (pos >= 0) {
+                    if (textArea.selectionStart === textArea.selectionEnd
+                            || pos < Math.min(textArea.selectionStart, textArea.selectionEnd)
+                            || pos > Math.max(textArea.selectionStart, textArea.selectionEnd)) {
+                        textArea.cursorPosition = pos
+                    }
+                }
+                const global = mapToGlobal(localX, localY)
+                root.contextMenuRequested(global.x, global.y, textArea.cursorPosition)
+                mouse.accepted = true
             }
         }
     }

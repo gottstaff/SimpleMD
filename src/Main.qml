@@ -384,7 +384,8 @@ Kirigami.ApplicationWindow {
                         action: Controls.Action {
                             text: i18nc("@action", "&Undo")
                             shortcut: StandardKey.Undo
-                            enabled: editor.canUndo
+                            // Equation dialog owns Ctrl+Z while open.
+                            enabled: editor.canUndo && !equationDialog.opened
                             onTriggered: editor.undo()
                         }
                     }
@@ -392,7 +393,7 @@ Kirigami.ApplicationWindow {
                         action: Controls.Action {
                             text: i18nc("@action", "&Redo")
                             shortcut: StandardKey.Redo
-                            enabled: editor.canRedo
+                            enabled: editor.canRedo && !equationDialog.opened
                             onTriggered: editor.redo()
                         }
                     }
@@ -598,6 +599,16 @@ Kirigami.ApplicationWindow {
                     Controls.Menu {
                         title: i18nc("@menu", "&Math")
 
+                        Controls.MenuItem {
+                            action: Controls.Action {
+                                text: i18nc("@action", "Equation &Editor…")
+                                onTriggered: {
+                                    const ctx = editorPane.equationEditorContext(false)
+                                    equationDialog.openWith(ctx)
+                                }
+                            }
+                        }
+                        Controls.MenuSeparator {}
                         Controls.MenuItem {
                             action: Controls.Action {
                                 text: i18nc("@action", "Inline &Math")
@@ -833,6 +844,7 @@ Kirigami.ApplicationWindow {
                 document: document
                 preferences: preferences
                 editorHelper: editorHelper
+                onOpenEquationEditor: ctx => equationDialog.openWith(ctx)
             }
         }
     }
@@ -1516,6 +1528,16 @@ Kirigami.ApplicationWindow {
         onAccepted: {
             preferences.previewFontFamily = selectedFont.family
             preferences.previewFontSize = selectedFont.pointSize
+        }
+    }
+
+    EquationEditorDialog {
+        id: equationDialog
+
+        preferredWidth: root.preferredDialogWidth(40)
+
+        onApplied: (latex, display, range) => {
+            editorPane.applyEquation(latex, display, range)
         }
     }
 
