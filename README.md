@@ -55,9 +55,11 @@ AI is optional. Without it, the editor runs normally.
 
 ### Manjaro / Arch
 
-From the repository root:
+Clone the repository, then run the install script from the repository root:
 
 ```bash
+git clone https://github.com/gottstaff/SimpleMD.git
+cd SimpleMD
 ./scripts/install-manjaro.sh
 ```
 
